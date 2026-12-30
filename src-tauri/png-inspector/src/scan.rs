@@ -12,6 +12,7 @@ pub const MAX_CHUNKS: usize = 20_000;
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Chunk {
+    pub code: u32,
     pub name: String,
     pub description: &'static str,
     pub attributes: Option<Attributes>,
@@ -25,6 +26,8 @@ pub struct Chunk {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Report {
+    pub complete: bool,
+    pub animated: bool,
     pub header: Option<Header>,
     pub chunks: Vec<Chunk>,
     pub issues: Vec<String>,
@@ -120,6 +123,7 @@ pub fn scan(reader: &mut (impl Read + Seek)) -> Result<Report, String> {
             None
         };
         report.chunks.push(Chunk {
+            code: u32::from_be_bytes(code),
             name,
             description: description.unwrap_or("Unknown chunk"),
             attributes,
@@ -131,7 +135,9 @@ pub fn scan(reader: &mut (impl Read + Seek)) -> Result<Report, String> {
             issues,
         });
         offset += span;
+        report.animated |= code == *b"acTL";
         if code == *b"IEND" {
+            report.complete = true;
             if offset != size {
                 report
                     .issues

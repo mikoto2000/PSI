@@ -121,6 +121,7 @@ fn rejects_out_of_range_length_and_bounds_chunk_count() {
     assert!(inspect(bytes).issues.iter().any(|m| m.contains("31-bit")));
     let report = inspect(png(&vec![chunk(b"vpAg", &[]); MAX_CHUNKS]));
     assert_eq!(report.chunks.len(), MAX_CHUNKS);
+    assert!(!report.complete);
     assert!(report.issues.iter().any(|m| m.contains("chunk limit")));
 }
 
@@ -528,6 +529,8 @@ fn preview_and_detail_agree_on_international_text_framing() {
 #[test]
 fn preview_rejects_large_or_animated_images_independently_of_scan() {
     let animated = valid_png(&[chunk(b"acTL", &[0, 0, 0, 1, 0, 0, 0, 0])]);
+    let report = scan(&mut Cursor::new(&animated)).unwrap();
+    assert!(report.animated && report.complete);
     assert!(
         read_preview(&mut Cursor::new(animated))
             .unwrap_err()

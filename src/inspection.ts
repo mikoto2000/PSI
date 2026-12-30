@@ -6,6 +6,8 @@ export interface Header {
 }
 
 export interface Chunk {
+  code: number
+  application?: string | null
   name: string
   description: string
   length: number
@@ -26,8 +28,17 @@ export interface DocumentInfo {
   id: number
   name: string
   size: number
-  report: { format: 'PNG' | 'JPEG'; header: Header | null; chunks: Chunk[]; issues: string[] }
+  report: {
+    format: 'PNG' | 'JPEG'
+    header: Header | null
+    chunks: Chunk[]
+    issues: string[]
+    complete: boolean
+    animated?: boolean
+  }
 }
+
+export type ComparisonSide = 'left' | 'right'
 
 export interface TextMetadata {
   keyword: string

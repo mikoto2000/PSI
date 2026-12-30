@@ -102,3 +102,34 @@ footer { display: flex; gap: 12px; justify-content: space-between; margin-top: a
 
 .pagination { display: flex; gap: 8px; justify-content: space-between; align-items: center; padding: 8px 9px; border-top: 1px solid var(--line); color: var(--muted); font: 12px var(--mono); }
 .pagination button:disabled { cursor: default; }
+
+.topbar-actions, .comparison-side-title, .comparison-detail-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.comparison-side-title { justify-content: space-between; }
+.comparison-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.comparison-side { display: flex; flex-direction: column; min-width: 0; gap: 8px; }
+.comparison-side h2, .comparison-side h3 { font-size: 14px; font-weight: 700; }
+.comparison-side .facts { margin-top: 0; }
+.comparison-table { table-layout: fixed; }
+.comparison-table th, .comparison-table td {
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.comparison-table th:last-child { width: 22%; }
+.comparison-table .chunk-button { text-align: left; }
+.comparison-table tbody tr, .json-changes tbody tr { cursor: default; }
+.comparison-detail { border-top: 1px solid var(--line); }
+.comparison-detail-status { margin-bottom: 12px; font-size: 13px; }
+.comparison-picker { display: grid; gap: 6px; font-size: 13px; }
+.comparison-picker select { width: 100%; background: #202d41; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
+.json-changes { margin-top: 8px; font-family: var(--mono); white-space: pre-wrap; }
+.json-changes th:last-child { width: auto; }
+
+@media (max-width: 550px) {
+  .topbar { flex-wrap: wrap; }
+  .comparison-pair { grid-template-columns: minmax(0, 1fr); }
+}

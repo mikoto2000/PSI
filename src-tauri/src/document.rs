@@ -44,7 +44,13 @@ pub enum Direction {
 }
 
 #[derive(Default)]
-pub struct Session(Mutex<Option<OpenFile>>);
+pub struct Session(Mutex<SessionState>);
+
+#[derive(Default)]
+struct SessionState {
+    last_id: u32,
+    open: Option<OpenFile>,
+}
 
 impl Session {
     pub fn open(&self, path: &Path) -> Result<DocumentInfo, String> {
@@ -72,12 +78,11 @@ impl Session {
             .into_owned();
         let mut active = self.lock()?;
         if let Some(id) = expected_id {
-            current(&mut active, id)?;
+            current(&mut active.open, id)?;
         }
-        let id = active
-            .as_ref()
-            .map_or(1, |current| current.id.wrapping_add(1));
-        *active = Some(OpenFile {
+        let id = active.last_id.wrapping_add(1);
+        active.last_id = id;
+        active.open = Some(OpenFile {
             id,
             path: path.to_owned(),
             file,
@@ -91,8 +96,16 @@ impl Session {
         })
     }
 
+    pub fn close(&self, id: u32) -> Result<(), String> {
+        let mut active = self.lock()?;
+        if active.open.as_ref().is_some_and(|file| file.id == id) {
+            active.open = None;
+        }
+        Ok(())
+    }
+
     pub fn adjacent(&self, id: u32, direction: Direction) -> Result<Option<DocumentInfo>, String> {
-        let path = current(&mut *self.lock()?, id)?.path.clone();
+        let path = current(&mut self.lock()?.open, id)?.path.clone();
         let directory = path.parent().ok_or("Missing image folder")?;
         let name = path.file_name().ok_or("Missing file name")?;
         let order = match direction {
@@ -126,7 +139,7 @@ impl Session {
 
     pub fn detail(&self, id: u32, index: usize) -> Result<Detail, String> {
         let mut active = self.lock()?;
-        let active = current(&mut active, id)?;
+        let active = current(&mut active.open, id)?;
         match active.report.as_ref() {
             Report::Png(report) => {
                 let chunk = report.chunks.get(index).ok_or("No such PNG chunk")?;
@@ -141,14 +154,14 @@ impl Session {
 
     pub fn preview(&self, id: u32) -> Result<Vec<u8>, String> {
         let mut active = self.lock()?;
-        let active = current(&mut active, id)?;
+        let active = current(&mut active.open, id)?;
         match active.report.as_ref() {
             Report::Png(_) => png_inspector::read_preview(&mut active.file),
             Report::Jpeg(_) => jpeg::preview(&mut active.file),
         }
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, Option<OpenFile>>, String> {
+    fn lock(&self) -> Result<MutexGuard<'_, SessionState>, String> {
         self.0
             .lock()
             .map_err(|_| "Inspection state is unavailable".into())

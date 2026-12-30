@@ -7,6 +7,7 @@ const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Default, Serialize)]
 pub struct Report {
+    complete: bool,
     header: Option<Frame>,
     pub chunks: Vec<Marker>,
     issues: Vec<String>,
@@ -24,6 +25,7 @@ struct Frame {
 #[derive(Serialize)]
 pub struct Marker {
     code: u8,
+    application: Option<&'static str>,
     name: String,
     description: &'static str,
     offset: u64,
@@ -51,6 +53,7 @@ impl Marker {
             0xD0..=0xD7 => {
                 return Self {
                     code,
+                    application: None,
                     name: format!("RST{}", code - 0xD0),
                     description: "Restart marker",
                     offset,
@@ -60,6 +63,7 @@ impl Marker {
             0xE0..=0xEF => {
                 return Self {
                     code,
+                    application: None,
                     name: format!("APP{}", code - 0xE0),
                     description: "Application data",
                     offset,
@@ -69,6 +73,7 @@ impl Marker {
             _ if is_frame(code) => {
                 return Self {
                     code,
+                    application: None,
                     name: format!("SOF{}", code - 0xC0),
                     description: "Start of frame",
                     offset,
@@ -79,11 +84,22 @@ impl Marker {
         };
         Self {
             code,
+            application: None,
             name: name.into(),
             description,
             offset,
             length,
         }
+    }
+}
+
+fn application(code: u8, data: &[u8]) -> Option<&'static str> {
+    match (code, data) {
+        (0xE0, [b'J', b'F', b'I', b'F', 0, ..]) => Some("JFIF"),
+        (0xE1, [b'E', b'x', b'i', b'f', 0, 0, ..]) => Some("Exif"),
+        (0xE1, data) if data.starts_with(b"http://ns.adobe.com/xap/1.0/\0") => Some("XMP"),
+        (0xE2, data) if data.starts_with(b"ICC_PROFILE\0") => Some("ICC profile"),
+        _ => None,
     }
 }
 
@@ -142,7 +158,9 @@ fn scan_markers(reader: &mut impl BufRead, report: &mut Report) -> std::io::Resu
             data.resize(usize::from(length), 0);
             reader.read_exact(&mut data)?;
             offset += 2 + u64::from(length);
-            report.chunks.push(Marker::new(code, start, length));
+            let mut marker = Marker::new(code, start, length);
+            marker.application = application(code, &data);
+            report.chunks.push(marker);
             if is_frame(code) {
                 match frame(&data) {
                     Some(header) if report.header.is_none() => report.header = Some(header),
@@ -162,6 +180,7 @@ fn scan_markers(reader: &mut impl BufRead, report: &mut Report) -> std::io::Resu
                 if !reader.fill_buf()?.is_empty() {
                     report.issues.push("Trailing data after EOI".into());
                 }
+                report.complete = true;
                 return Ok(());
             }
             0xD8 => report
@@ -253,7 +272,7 @@ pub fn detail(reader: &mut (impl Read + Seek), marker: &Marker) -> Result<Detail
         label: "Marker code",
         value: format!("FF {:02X}", marker.code),
     });
-    if marker.length == 0 {
+    if matches!(marker.code, 0x01 | 0xD0..=0xD9) {
         return Ok(detail);
     }
     reader
@@ -268,6 +287,9 @@ pub fn detail(reader: &mut (impl Read + Seek), marker: &Marker) -> Result<Detail
     }
     let mut data = vec![0; usize::from(marker.length)];
     reader.read_exact(&mut data).map_err(read_error)?;
+    if application(marker.code, &data) != marker.application {
+        return Err("JPEG changed after inspection. Reopen the file.".into());
+    }
     let fields = match (marker.code, data.as_slice()) {
         (code, _) if is_frame(code) => frame(&data)
             .map(|frame| {
@@ -295,26 +317,28 @@ pub fn detail(reader: &mut (impl Read + Seek), marker: &Marker) -> Result<Detail
             label: "JFIF version",
             value: format!("{major}.{minor:02}"),
         }],
-        (0xE1, [b'E', b'x', b'i', b'f', 0, 0, ..]) => vec![Field {
+        (_, _) if marker.application.is_some_and(|name| name != "JFIF") => vec![Field {
             label: "Metadata",
-            value: "Exif".into(),
-        }],
-        (0xE1, data) if data.starts_with(b"http://ns.adobe.com/xap/1.0/\0") => vec![Field {
-            label: "Metadata",
-            value: "XMP".into(),
-        }],
-        (0xE2, data) if data.starts_with(b"ICC_PROFILE\0") => vec![Field {
-            label: "Metadata",
-            value: "ICC profile".into(),
+            value: marker.application.unwrap_or_default().into(),
         }],
         (0xDD, [high, low]) => vec![Field {
             label: "Restart interval",
             value: u16::from_be_bytes([*high, *low]).to_string(),
         }],
-        (0xFE, _) => vec![Field {
-            label: "Comment",
-            value: String::from_utf8_lossy(&data).into_owned(),
-        }],
+        (0xFE, _) => {
+            let comment = String::from_utf8_lossy(&data);
+            let mut fields = vec![Field {
+                label: "Comment",
+                value: comment.to_string(),
+            }];
+            if matches!(comment, std::borrow::Cow::Owned(_)) {
+                fields.push(Field {
+                    label: "Comment (hex)",
+                    value: data.iter().map(|byte| format!("{byte:02X} ")).collect(),
+                });
+            }
+            fields
+        }
         _ => Vec::new(),
     };
     detail.fields.extend(fields);
@@ -404,6 +428,7 @@ mod tests {
     fn keeps_partial_report_and_rejects_unsafe_preview() {
         let mut truncated = Cursor::new(&PROGRESSIVE[..PROGRESSIVE.len() - 1]);
         let report = scan(&mut truncated).unwrap();
+        assert!(!report.complete);
         assert!(report.header.is_some());
         assert!(report.issues.iter().any(|issue| issue.contains("EOI")));
         assert!(preview(&mut truncated).is_err());
@@ -414,6 +439,41 @@ mod tests {
             preview(&mut Cursor::new(oversized))
                 .unwrap_err()
                 .contains("pixel limit")
+        );
+    }
+
+    #[test]
+    fn distinguishes_app1_types_and_reports_an_incomplete_marker_limit() {
+        let mut bytes = PROGRESSIVE[..2].to_vec();
+        for data in [
+            b"Exif\0\0II".as_slice(),
+            b"http://ns.adobe.com/xap/1.0/\0<xmp/>",
+        ] {
+            bytes.extend_from_slice(&[0xff, 0xe1]);
+            bytes.extend_from_slice(&(u16::try_from(data.len()).unwrap() + 2).to_be_bytes());
+            bytes.extend_from_slice(data);
+        }
+        bytes.extend_from_slice(&PROGRESSIVE[2..]);
+        let mut reader = Cursor::new(bytes);
+        let report = scan(&mut reader).unwrap();
+        assert!(report.complete);
+        for (marker, name) in report.chunks[1..3].iter().zip(["Exif", "XMP"]) {
+            assert_eq!(marker.code, 0xe1);
+            assert_eq!(marker.application, Some(name));
+            assert_eq!(detail(&mut reader, marker).unwrap().fields[1].value, name);
+        }
+
+        let mut bytes = PROGRESSIVE[..2].to_vec();
+        bytes.extend([0xff, 0x01].repeat(MAX_MARKERS - 1));
+        bytes.extend_from_slice(&PROGRESSIVE[2..]);
+        let report = scan(&mut Cursor::new(bytes)).unwrap();
+        assert_eq!(report.chunks.len(), MAX_MARKERS);
+        assert!(!report.complete);
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.contains("marker limit"))
         );
     }
 }
