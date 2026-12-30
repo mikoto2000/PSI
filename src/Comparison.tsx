@@ -161,7 +161,7 @@ function Rows({ left, right, view }: { left: DocumentInfo; right: DocumentInfo; 
       {left.report.format !== right.report.format && <p>形式が異なるため、形式固有の項目は左右別々に表示します。</p>}
       <p>{view === 'structure'
         ? '判定は順序・サイズ・オフセット・CRC の比較です。反復項目は型内のファイル順で対応し、PNG テキストは型と Keyword で分けます。'
-        : '本文と既知の項目は行を選ぶと読み込みます。同じ型・同じ Keyword が複数ある場合は、比較する項目を左右で選んでください。'}</p>
+        : '本文と既知の項目は行を選ぶと読み込みます。「対応未確定」の場合は、比較する項目を左右で選んでください。'}</p>
     </div>
     {rows.length ? <div className="table-scroll">
       <table className="comparison-table" aria-label={`${kind}の比較`}>

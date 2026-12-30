@@ -154,6 +154,88 @@ describe('image comparison', () => {
     expect(screen.getByRole('img', { name: 'right.png のプレビュー' })).toBeInTheDocument()
   })
 
+  it('leaves a singleton Keyword pair unconfirmed on a partial scan in both views', async () => {
+    const user = userEvent.setup()
+    vi.mocked(desktop.detail).mockResolvedValue(metadata('shared', 'known content'))
+    render(<App />)
+    await openComparison(user, comparisonPng('left.png', ['shared'], false),
+      comparisonPng('right.png', ['shared']))
+
+    for (const view of ['メタデータ', '構造']) {
+      await user.click(screen.getByRole('button', { name: view }))
+      const table = screen.getByRole('table', { name: `${view}の比較` })
+      const row = within(table).getByRole('row', { name: /shared/ })
+      expect(row).toHaveTextContent('対応未確定')
+      await user.click(within(row).getByRole('button'))
+      expect(desktop.detail).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('左の項目')).toHaveValue('')
+      expect(screen.getByLabelText('右の項目')).toHaveValue('')
+    }
+    await user.selectOptions(screen.getByLabelText('左の項目'), '1')
+    await user.selectOptions(screen.getByLabelText('右の項目'), '1')
+    expect(await screen.findByLabelText('右のテキスト本文')).toHaveTextContent('known content')
+    expect(within(screen.getByRole('table', { name: '構造の比較' }))
+      .getByRole('row', { name: /shared/ })).toHaveTextContent('対応未確定')
+  })
+
+  it('separates matching Exif display fields from overall metadata in both the list and detail', async () => {
+    const user = userEvent.setup()
+    // Same TIFF header and directory layout, with Orientation values 1 and 3.
+    const first = { ...chunk('eXIf', 'Exif profile', 33), length: 26, storedCrc: 0xBD8D1830, computedCrc: 0xBD8D1830 }
+    const left = comparisonPng('left.png', [])
+    const right = comparisonPng('right.png', [])
+    left.report.chunks.push(first)
+    right.report.chunks.push({ ...first, storedCrc: 0xFFA81F4D, computedCrc: 0xFFA81F4D })
+    vi.mocked(desktop.detail).mockResolvedValue({
+      fields: [
+        { label: 'Byte Order', value: 'Little-endian (II)' },
+        { label: 'First IFD Offset', value: '8' },
+        { label: 'First IFD Entries', value: '1' },
+      ],
+      text: null,
+    })
+    render(<App />)
+    await openComparison(user, left, right)
+    const exifRow = () => within(screen.getByRole('table', { name: 'メタデータの比較' })).getByRole('row', { name: /eXIf/ })
+    const changed = exifRow()
+    await user.click(within(changed).getByRole('button'))
+    await waitFor(() => expect(within(changed).getAllByRole('cell').at(-1)).toHaveTextContent(/^変更$/))
+    const detail = screen.getByRole('region', { name: '比較詳細' })
+    expect(within(detail).getByText('Exif データ')).toHaveTextContent('変更')
+    expect(within(detail).getByText('表示項目一致')).toBeInTheDocument()
+
+    const withDamagedChecksum = comparisonPng('right-crc.png', [])
+    withDamagedChecksum.report.chunks.push({ ...first, storedCrc: 0 })
+    vi.mocked(desktop.pick).mockResolvedValueOnce({ ...withDamagedChecksum, id: 2 })
+    await user.click(screen.getByRole('button', { name: '右の画像を開く' }))
+    expect(await screen.findByText('right-crc.png')).toBeInTheDocument()
+    const unknown = exifRow()
+    await user.click(within(unknown).getByRole('button'))
+    await waitFor(() => expect(within(unknown).getAllByRole('cell').at(-1)).toHaveTextContent(/^表示項目一致$/))
+    expect(within(screen.getByRole('region', { name: '比較詳細' })).getByText('Exif データ')).toHaveTextContent('未比較')
+  })
+
+  it('reveals complete JSON values when their shortened previews are identical', async () => {
+    const user = userEvent.setup()
+    const left = 'a'.repeat(1024) + 'left'
+    const right = 'a'.repeat(1024) + 'right'
+    vi.mocked(desktop.detail).mockImplementation(async (_, _index, side) =>
+      metadata('long', JSON.stringify({ value: side === 'left' ? left : right })))
+    render(<App />)
+    await openComparison(user, comparisonPng('left.png', ['long']), comparisonPng('right.png', ['long']))
+    await user.click(screen.getByRole('button', { name: /tEXt · long/ }))
+    const diff = await screen.findByRole('table', { name: 'JSON の値の差分' })
+    const row = within(diff).getAllByRole('row')[1]
+    const [, leftCell, rightCell] = within(row).getAllByRole('cell')
+    expect(leftCell).toHaveTextContent(/…$/)
+    expect(rightCell.textContent).toBe(leftCell.textContent)
+    await user.click(within(row).getByRole('button', { name: '完全な値を表示 $["value"]' }))
+    expect(screen.getByLabelText('左の完全な JSON 値').textContent).toBe(JSON.stringify(left))
+    expect(screen.getByLabelText('右の完全な JSON 値').textContent).toBe(JSON.stringify(right))
+    await user.click(within(row).getByRole('button', { name: '完全な値を閉じる $["value"]' }))
+    expect(screen.queryByLabelText('左の完全な JSON 値')).not.toBeInTheDocument()
+  })
+
   it('lists JPEG application types separately when comparing PNG with JPEG', async () => {
     const user = userEvent.setup()
     const jpeg: DocumentInfo = {

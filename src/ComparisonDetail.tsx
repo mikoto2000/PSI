@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { isText, structureStatus, type Entry, type Row, type Status } from './imageComparison'
 import { Pagination, StatusLabel, pageSize } from './comparisonDisplay'
 import { desktop } from './desktop'
@@ -66,18 +66,25 @@ function SelectedPair({ row, left, right, l, r, reportStatus }: {
   const b = useDetail('right', right.id, r)
   const [raw, setRaw] = useState(false)
   const [jsonPage, setJsonPage] = useState(0)
+  const [expandedJson, setExpandedJson] = useState<number>()
   const af = a && 'detail' in a ? a.formatted : null
   const bf = b && 'detail' in b ? b.formatted : null
   const json = useMemo(() => af !== null && bf !== null ? compareJson(af, bf, jsonPage, pageSize) : null, [af, bf, jsonPage])
-  const { label, status } = detailStatus(row, a, b, json)
+  const { label, status, payloadStatus, fieldsStatus } = detailStatus(row, a, b, json, l, r)
   useEffect(() => {
     if (a && b) reportStatus?.(row.key, status)
   }, [a, b, reportStatus, row.key, status])
 
+  function changeJsonPage(page: number) {
+    setExpandedJson(undefined)
+    setJsonPage(page)
+  }
+
   return <div className="panel-body">
     <div className="comparison-detail-status" aria-live="polite">
       {l && r && <span>構造 <StatusLabel status={structureStatus(l, r)} /></span>}
-      <span>{label} <StatusLabel status={status} /></span>
+      <span>{label} <StatusLabel status={payloadStatus ?? status} /></span>
+      {fieldsStatus && <span>{fieldsStatus === '変更' && '表示項目 '}<StatusLabel status={fieldsStatus} /></span>}
     </div>
     {(af !== null || bf !== null) && <div className="view-switch text-switch" role="group" aria-label="比較本文の表示形式">
       <button aria-pressed={!raw} onClick={() => setRaw(false)}>整形 JSON</button>
@@ -93,14 +100,29 @@ function SelectedPair({ row, left, right, l, r, reportStatus }: {
         <div className="table-scroll">
           <table className="comparison-table json-changes" aria-label="JSON の値の差分">
             <thead><tr><th scope="col">パス</th><th scope="col">左の値</th><th scope="col">右の値</th></tr></thead>
-            <tbody>{json.changes.map(({ path, left, right }, index) =>
-              <tr key={index}><td>{path}</td><td>{left ?? '項目なし'}</td><td>{right ?? '項目なし'}</td></tr>)}</tbody>
+            <tbody>{json.changes.map(({ path, left, right, fullValues }, index) => {
+              const expanded = expandedJson === index
+              const action = expanded ? '完全な値を閉じる' : '完全な値を表示'
+              return <Fragment key={index}>
+                <tr>
+                  <td>{path}
+                    {fullValues && <div><button className="secondary" aria-expanded={expanded}
+                      aria-label={`${action} ${path}`} onClick={() => setExpandedJson(expanded ? undefined : index)}>{action}</button></div>}
+                  </td>
+                  <td>{left ?? '項目なし'}</td><td>{right ?? '項目なし'}</td>
+                </tr>
+                {expanded && fullValues && <tr><td colSpan={3}><div className="comparison-pair">
+                  <div>左の完全な値<pre className="metadata-body" aria-label="左の完全な JSON 値" tabIndex={0}>{fullValues.left ?? '項目なし'}</pre></div>
+                  <div>右の完全な値<pre className="metadata-body" aria-label="右の完全な JSON 値" tabIndex={0}>{fullValues.right ?? '項目なし'}</pre></div>
+                </div></td></tr>}
+              </Fragment>
+            })}</tbody>
           </table>
         </div>
         {(jsonPage > 0 || json.hasNext) && <nav className="pagination" aria-label="JSON 差分のページ">
-          <button className="secondary" disabled={jsonPage === 0} onClick={() => setJsonPage(jsonPage - 1)}>前のページ</button>
+          <button className="secondary" disabled={jsonPage === 0} onClick={() => changeJsonPage(jsonPage - 1)}>前のページ</button>
           <span aria-live="polite">{jsonPage + 1} ページ</span>
-          <button className="secondary" disabled={!json.hasNext} onClick={() => setJsonPage(jsonPage + 1)}>次のページ</button>
+          <button className="secondary" disabled={!json.hasNext} onClick={() => changeJsonPage(jsonPage + 1)}>次のページ</button>
         </nav>}
       </> : <p className="muted">JSON の値は一致しています。</p>}
     </div>}
@@ -111,8 +133,10 @@ function comparableFields(detail: Detail) {
   return detail.fields.filter(({ label }) => label !== 'Marker code' && label !== 'Metadata')
 }
 
-function detailStatus(row: Row, a: Loaded | undefined, b: Loaded | undefined, json: ReturnType<typeof compareJson> | null):
-  { label: string; status: Status } {
+function detailStatus(row: Row, a: Loaded | undefined, b: Loaded | undefined, json: ReturnType<typeof compareJson> | null,
+  leftEntry?: Entry, rightEntry?: Entry): {
+  label: string; status: Status; fieldsStatus?: Status; payloadStatus?: Status
+} {
   if (a && 'error' in a || b && 'error' in b) return { label: '詳細', status: '取得不能' }
   if (!a || !b) return { label: '詳細', status: row.left.length && row.right.length
     ? row.status === '対応未確定' ? '対応未確定' : '未比較'
@@ -127,10 +151,26 @@ function detailStatus(row: Row, a: Loaded | undefined, b: Loaded | undefined, js
   }
   const left = comparableFields(a.detail)
   const right = comparableFields(b.detail)
-  if (left.length || right.length) {
-    return { label: '表示項目', status: JSON.stringify(left) === JSON.stringify(right) ? '一致' : '変更' }
+  const leftChunk = leftEntry?.chunk
+  const rightChunk = rightEntry?.chunk
+  const exif = leftChunk?.name === 'eXIf' || leftChunk?.application === 'Exif'
+  const label = exif ? 'Exif データ' : '本文'
+  const hasFields = left.length > 0 || right.length > 0
+  const fieldsMatch = JSON.stringify(left) === JSON.stringify(right)
+  if (hasFields && leftChunk?.code === 0xFE) return { label, status: fieldsMatch ? '一致' : '変更' }
+  if (!leftChunk || !rightChunk || (!hasFields && !exif)) return { label, status: '未比較' }
+
+  // Equal lengths and computed CRCs do not establish equality of opaque data.
+  const crcDiffers = leftChunk.computedCrc !== undefined && rightChunk.computedCrc !== undefined &&
+    leftChunk.computedCrc !== rightChunk.computedCrc
+  const payloadStatus = !fieldsMatch || crcDiffers || leftChunk.length !== rightChunk.length ? '変更' : '未比較'
+  const fieldsStatus = hasFields ? fieldsMatch ? '表示項目一致' : '変更' : undefined
+  return {
+    label,
+    status: payloadStatus === '変更' ? '変更' : fieldsStatus ?? '未比較',
+    payloadStatus,
+    fieldsStatus,
   }
-  return { label: '本文', status: '未比較' }
 }
 
 function textFacts(text: TextMetadata): [string, string][] {

@@ -3,7 +3,7 @@ import type { Status } from './imageComparison'
 export const pageSize = 200
 
 export function StatusLabel({ status }: { status: Status }) {
-  const tone = status === '一致' ? 'ok' : status === '未比較' ? '' : 'bad'
+  const tone = status === '一致' ? 'ok' : status === '未比較' || status === '表示項目一致' ? '' : 'bad'
   return <span className={`pill ${tone}`}>{status}</span>
 }
 

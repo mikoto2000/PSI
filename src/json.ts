@@ -61,7 +61,8 @@ export function formatJson(source: string): string | null {
 }
 
 type Value = { source: string; start: number; end: number }
-type JsonChange = { path: string; left?: string; right?: string }
+type JsonValues = { left?: string; right?: string }
+type JsonChange = JsonValues & { path: string; fullValues?: JsonValues }
 
 function nextToken(source: string, index: number) {
   while (whitespace(source[index])) index++
@@ -118,12 +119,6 @@ function shorten(text: string, length: number) {
   return text.length > length ? text.slice(0, length) + '…' : text
 }
 
-function excerpt(value: Value | undefined) {
-  if (!value) return undefined
-  if (value.end - value.start > 240) return slice(value, value.start, value.start + 240) + '…'
-  return slice(value)
-}
-
 // Inputs come from formatJson. Keep duplicate occurrences and compare number tokens verbatim.
 export function compareJson(left: string, right: string, page: number, pageSize: number) {
   const changes: JsonChange[] = []
@@ -165,7 +160,18 @@ export function compareJson(left: string, right: string, page: number, pageSize:
         }
       }
     }
-    if (found >= first && found < end) changes.push({ path, left: excerpt(a), right: excerpt(b) })
+    if (found >= first && found < end) {
+      const left = a && slice(a)
+      const right = b && slice(b)
+      const previewLength = 240
+      const change: JsonChange = {
+        path,
+        left: left === undefined ? undefined : shorten(left, previewLength),
+        right: right === undefined ? undefined : shorten(right, previewLength),
+      }
+      if (change.left !== left || change.right !== right) change.fullValues = { left, right }
+      changes.push(change)
+    }
     found++
   }
 

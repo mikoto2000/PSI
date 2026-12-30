@@ -1,6 +1,6 @@
 import type { Chunk, DocumentInfo } from './inspection'
 
-export type Status = '一致' | '変更' | '左のみ' | '右のみ' | '取得不能' | '未比較' | '対応未確定'
+export type Status = '一致' | '表示項目一致' | '変更' | '左のみ' | '右のみ' | '取得不能' | '未比較' | '対応未確定'
 export type View = 'metadata' | 'structure'
 export type Entry = { chunk: Chunk; index: number }
 export type Row = {
@@ -84,7 +84,8 @@ export function compareRows(left: DocumentInfo, right: DocumentInfo, view: View)
       if (b.length) rows.push({ key: key + 'right', label, left: [], right: b, status: '取得不能' })
     } else if (isText(chunk)) {
       const ambiguous = a.length > 0 && b.length > 0 &&
-        (a.length > 1 || b.length > 1 || leftUnreadable.has(chunk.code) || rightUnreadable.has(chunk.code))
+        (!left.report.complete || !right.report.complete || a.length > 1 || b.length > 1 ||
+          leftUnreadable.has(chunk.code) || rightUnreadable.has(chunk.code))
       const status = ambiguous ? '対応未確定' : a.length && b.length
         ? view === 'metadata' ? '未比較' : structureStatus(a[0], b[0])
         : missing(Boolean(a.length))
