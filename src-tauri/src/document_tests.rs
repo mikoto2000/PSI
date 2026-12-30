@@ -49,6 +49,7 @@ fn serializes_png_fixtures_to_the_frontend_contract() {
         assert_eq!(json["name"], name);
         assert_eq!(json["report"]["header"]["width"], 2);
         assert_eq!(json["report"]["header"]["bitDepth"], 8);
+        assert_eq!(json["report"]["complete"], true);
         let chunks = json["report"]["chunks"].as_array().unwrap();
         assert_eq!(chunks.len(), text_cases.len() + 3);
         assert_eq!(chunks[0]["offset"], 8);
@@ -89,6 +90,7 @@ fn opens_a_jpeg_and_serves_its_report_marker_details_and_preview() {
 
     assert_eq!(json["name"], "baseline.jpg");
     assert_eq!(report["format"], "JPEG");
+    assert_eq!(report["complete"], true);
     assert_eq!(report["header"]["width"], 4);
     assert_eq!(report["header"]["height"], 6);
 
@@ -125,6 +127,8 @@ fn preserves_diagnostics_and_rejects_access_from_an_old_document() {
         bad["report"]["chunks"][1]["computedCrc"]
     );
     let partial = to_value(truncated).unwrap();
+    assert_eq!(bad["report"]["complete"], true);
+    assert_eq!(partial["report"]["complete"], false);
     assert!(
         partial["report"]["issues"]
             .as_array()
@@ -133,6 +137,37 @@ fn preserves_diagnostics_and_rejects_access_from_an_old_document() {
             .filter_map(Value::as_str)
             .any(|issue| issue.contains("Truncated IEND"))
     );
+}
+
+#[test]
+fn keeps_three_read_only_sessions_and_ignores_stale_closes() {
+    let sessions = crate::ComparisonSessions::default();
+    let left_session = sessions.get(crate::ComparisonSide::Left);
+    let right_session = sessions.get(crate::ComparisonSide::Right);
+    let single = Session::default();
+    let left_path = fixture("text.png");
+    let right_path = fixture("jpeg/baseline.jpg");
+    let left_bytes = fs::read(&left_path).unwrap();
+    let right_bytes = fs::read(&right_path).unwrap();
+    let l = left_session.open(&left_path).unwrap();
+    let r = right_session.open(&right_path).unwrap();
+    let s = single.open(&fixture("plain.png")).unwrap();
+    assert_eq!(l.id, r.id);
+    assert_eq!(l.id, s.id);
+    assert_eq!(left_session.preview(l.id).unwrap(), left_bytes);
+    assert_eq!(right_session.preview(r.id).unwrap(), right_bytes);
+    assert!(left_session.open(&fixture("missing.png")).is_err());
+    assert!(left_session.detail(l.id, 1).unwrap().text.is_some());
+    left_session.close(l.id).unwrap();
+    assert!(left_session.preview(l.id).is_err());
+    let replacement = left_session.open(&left_path).unwrap();
+    assert_ne!(replacement.id, l.id);
+    left_session.close(l.id).unwrap();
+    assert_eq!(left_session.preview(replacement.id).unwrap(), left_bytes);
+    assert_eq!(right_session.preview(r.id).unwrap(), right_bytes);
+    assert!(single.adjacent(s.id, Direction::Next).unwrap().is_some());
+    assert_eq!(fs::read(left_path).unwrap(), left_bytes);
+    assert_eq!(fs::read(right_path).unwrap(), right_bytes);
 }
 
 #[test]
